@@ -44,6 +44,7 @@
           <span class="brand-name">Calculator</span>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="icon-button mode-toggle" id="mode-toggle" lang="he" dir="rtl" aria-pressed="false" aria-controls="scientific-keys">רגיל / מדעי</button>
           <button type="button" class="icon-button" id="history-toggle" aria-label="Show history" aria-expanded="false" aria-controls="history" title="History (H)">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
@@ -75,6 +76,16 @@
       </div>
 
       <div class="keypad" id="keypad">
+        <div class="scientific-keys" id="scientific-keys" role="group" aria-label="Scientific keypad" hidden>
+          <button type="button" class="key key-fn" data-scientific="√" aria-label="Square root">√</button>
+          <button type="button" class="key key-fn" data-scientific="²" aria-label="Square">x²</button>
+          <button type="button" class="key key-op" data-op="^" aria-label="Raise to a power">xʸ</button>
+          <button type="button" class="key key-fn" data-action="pi" aria-label="Pi">π</button>
+          <button type="button" class="key key-fn" data-scientific="s" aria-label="Sine in degrees">sin</button>
+          <button type="button" class="key key-fn" data-scientific="c" aria-label="Cosine in degrees">cos</button>
+          <button type="button" class="key key-fn" data-scientific="t" aria-label="Tangent in degrees">tan</button>
+          <span class="degree-indicator" aria-label="Angle unit: degrees">DEG</span>
+        </div>
         <button type="button" class="key key-fn" data-action="clear" id="clear-key" aria-label="All clear">AC</button>
         <button type="button" class="key key-fn" data-action="backspace" aria-label="Delete last">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
