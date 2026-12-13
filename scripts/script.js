@@ -2,16 +2,19 @@
 
 /* ==========================================================
    Calculator
-   The expression is kept as plain text using + - * / and is
-   evaluated with a small parser (no eval), so only numbers
-   and the four operators can ever run.
+   Expressions are parsed as numbers, constants and supported operators.
    ========================================================== */
 
 const MAX_DIGITS = 15;
 const HISTORY_KEY = "calc-history";
 const THEME_KEY = "calc-theme";
-const OPERATORS = "+-*/";
-const PRETTY_OP = { "+": "+", "-": "−", "*": "×", "/": "÷" };
+const OPERATORS = "+-*/^";
+const NUMBER_PATTERN = String.raw`(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?`;
+const POSTFIX_PATTERN = "[√²sct]";
+const TRAILING_ATOM = new RegExp(`~?(?:${NUMBER_PATTERN}|π)${POSTFIX_PATTERN}*$`);
+const PRETTY_ATOM = new RegExp(`(~?(?:${NUMBER_PATTERN}|π))(${POSTFIX_PATTERN}*)|([-+*/^])`, "g");
+const SCIENTIFIC_LABELS = { "√": "√", s: "sin", c: "cos", t: "tan" };
+const PRETTY_OP = { "+": "+", "-": "−", "*": "×", "/": "÷", "^": "^" };
 
 const el = {
   display: document.getElementById("display"),
@@ -19,6 +22,8 @@ const el = {
   value: document.getElementById("value"),
   preview: document.getElementById("preview"),
   keypad: document.getElementById("keypad"),
+  modeToggle: document.getElementById("mode-toggle"),
+  scientificKeys: document.getElementById("scientific-keys"),
   historyPanel: document.getElementById("history"),
   historyToggle: document.getElementById("history-toggle"),
   historyList: document.getElementById("history-list"),
@@ -42,7 +47,7 @@ class CalcError extends Error { }
 
 function tokenize(expr) {
   const tokens = [];
-  const re = /(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?)|([+\-*/])/gi;
+  const re = new RegExp(`(${NUMBER_PATTERN})|([-+*/^π~]|${POSTFIX_PATTERN})`, "g");
   let match;
   let consumed = 0;
   while ((match = re.exec(expr)) !== null) {
@@ -61,13 +66,34 @@ function evaluate(expr) {
   const peek = () => tokens[i];
   const next = () => tokens[i++];
 
-  function factor() {
+  function postfix() {
+    const negative = peek()?.value === "~";
+    if (negative) next();
     const t = next();
-    if (!t) throw new CalcError("Finish the calculation first");
-    if (t.type === "op" && t.value === "-") return -factor();
-    if (t.type === "op" && t.value === "+") return factor();
-    if (t.type === "num") return t.value;
-    throw new CalcError("Finish the calculation first");
+    if (!t || (t.type !== "num" && t.value !== "π")) {
+      throw new CalcError("Finish the calculation first");
+    }
+    let value = t.type === "num" ? t.value : Math.PI;
+    if (negative) value = -value;
+    while (peek() && "√²sct".includes(peek().value)) {
+      value = applyScientific(next().value, value);
+    }
+    return value;
+  }
+
+  function factor() {
+    if (peek()?.value === "-") {
+      next();
+      return -factor();
+    }
+    if (peek()?.value === "+") {
+      next();
+      return factor();
+    }
+    const base = postfix();
+    if (peek()?.value !== "^") return base;
+    next();
+    return base ** factor();
   }
 
   function term() {
@@ -99,6 +125,21 @@ function evaluate(expr) {
   return Object.is(clean, -0) ? 0 : clean;
 }
 
+function applyScientific(op, value) {
+  if (op === "√") {
+    if (value < 0) throw new CalcError("Can't take the square root of a negative number");
+    return Math.sqrt(value);
+  }
+  if (op === "²") return value ** 2;
+
+  const degrees = value % 360;
+  const radians = degrees * (Math.PI / 180);
+  if (op === "s") return degrees % 180 === 0 ? 0 : Math.sin(radians);
+  if (op === "c") return Math.abs(degrees % 180) === 90 ? 0 : Math.cos(radians);
+  if (Math.abs(degrees % 180) === 90) throw new CalcError("Tangent is undefined at this angle");
+  return degrees % 180 === 0 ? 0 : Math.tan(radians);
+}
+
 /* ---------- Formatting ---------- */
 
 function toRaw(n) {
@@ -127,17 +168,22 @@ function formatResult(n) {
 
 function prettyExpr(expr) {
   let out = "";
-  const re = /(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+)|([+\-*/])/gi;
-  let match;
   let prevWasOp = true;
-  while ((match = re.exec(expr)) !== null) {
-    if (match[1] !== undefined) {
-      out += formatNumberText(match[1]);
+  for (const [, atom, suffix, op] of expr.matchAll(PRETTY_ATOM)) {
+    if (atom !== undefined) {
+      const signed = atom.startsWith("~");
+      const raw = signed ? atom.slice(1) : atom;
+      let text = raw === "π" ? (signed ? "−π" : "π") : formatNumberText(signed ? "-" + raw : raw);
+      for (const fn of suffix) {
+        if (fn === "²") text += "²";
+        else text = `${SCIENTIFIC_LABELS[fn]}(${text}${fn === "√" ? "" : "°"})`;
+      }
+      out += text;
       prevWasOp = false;
-    } else if (match[2] === "-" && prevWasOp) {
-      out += "−"; // a minus sign on a number, not a subtraction
+    } else if (op === "-" && prevWasOp) {
+      out += "−";
     } else {
-      out += " " + PRETTY_OP[match[2]] + " ";
+      out += " " + PRETTY_OP[op] + " ";
       prevWasOp = true;
     }
   }
@@ -146,7 +192,9 @@ function prettyExpr(expr) {
 
 /* ---------- Editing helpers ---------- */
 
-const isOp = (ch) => OPERATORS.includes(ch);
+const isOp = (ch) => Boolean(ch) && OPERATORS.includes(ch);
+const endsWithScientificAtom = () => /[π√²sct]$/.test(state.expr);
+const hasCalculation = (expr) => /[π√²sct]/.test(expr) || /[-+*/^]/.test(expr.slice(1).replace(/e[+-]/gi, ""));
 const lastChar = () => state.expr.slice(-1);
 
 // Finds the number at the end of the expression, including its own minus sign.
@@ -179,6 +227,7 @@ function resetIfFinished() {
 
 function inputDigit(d) {
   resetIfFinished();
+  if (endsWithScientificAtom()) return;
   const { text } = lastNumber();
   const digits = text.replace(/[-.]/g, "");
   if (digits.length >= MAX_DIGITS) {
@@ -195,6 +244,7 @@ function inputDigit(d) {
 
 function inputDecimal() {
   resetIfFinished();
+  if (endsWithScientificAtom()) return;
   const { text } = lastNumber();
   if (text.includes(".") || /e/i.test(text)) return;
   state.expr += text === "" || text === "-" ? "0." : ".";
@@ -211,7 +261,7 @@ function inputOperator(op) {
   if (state.expr === "" || state.expr === "-") state.expr = "0";
   if (lastChar() === ".") state.expr = state.expr.slice(0, -1);
   // "8 × −" means a negative number is coming, e.g. 8 × −2.
-  if (op === "-" && (lastChar() === "*" || lastChar() === "/")) {
+  if (op === "-" && ("*/^".includes(lastChar()))) {
     state.expr += "-";
     render();
     return;
@@ -225,7 +275,7 @@ function inputOperator(op) {
 function negate() {
   if (state.error) return;
   state.justEvaluated = false;
-  const { start, text } = lastNumber();
+  const { start, text } = currentOperand();
   if (text === "" || text === "-") {
     // No number yet: start one with a minus sign.
     state.expr = text === "-" ? state.expr.slice(0, -1) : state.expr + "-";
@@ -239,12 +289,51 @@ function negate() {
 
 function percent() {
   if (state.error) return;
-  const { start, text } = lastNumber();
+  const { start, text } = currentOperand();
   if (text === "" || text === "-") return;
   state.justEvaluated = false;
-  const value = parseFloat((parseFloat(text) / 100).toPrecision(12));
+  let value;
+  try {
+    const operand = endsWithScientificAtom() ? evaluate(text) : parseFloat(text);
+    value = parseFloat((operand / 100).toPrecision(12));
+  } catch (err) {
+    return showError(err.message);
+  }
   state.expr = state.expr.slice(0, start) + toRaw(value);
   render();
+}
+
+function currentOperand() {
+  if (!endsWithScientificAtom()) return lastNumber();
+  const atom = TRAILING_ATOM.exec(state.expr);
+  let start = atom.index;
+  if (state.expr[start - 1] === "-" && (start === 1 || isOp(state.expr[start - 2]))) start--;
+  return { start, text: state.expr.slice(start) };
+}
+
+function inputPi() {
+  resetIfFinished();
+  const { start, text } = currentOperand();
+  state.expr = state.expr.slice(0, start) + (text.startsWith("-") ? "-π" : "π");
+  render();
+}
+
+function inputScientific(op) {
+  if (state.error) return;
+  const { start, text } = currentOperand();
+  if (text === "" || text === "-") return;
+  state.justEvaluated = false;
+  if (text.startsWith("-") && !/[√²sct]$/.test(text)) {
+    state.expr = state.expr.slice(0, start) + "~" + text.slice(1);
+  }
+  state.expr += op;
+  render();
+}
+
+function toggleMode() {
+  const scientific = el.scientificKeys.hidden;
+  el.scientificKeys.hidden = !scientific;
+  el.modeToggle.setAttribute("aria-pressed", String(scientific));
 }
 
 function backspace() {
@@ -272,7 +361,7 @@ function equals() {
   if (state.error || state.expr === "") return;
   let expr = state.expr;
   while (isOp(expr.slice(-1)) || expr.slice(-1) === ".") expr = expr.slice(0, -1);
-  if (expr === "" || !/[+\-*/]/.test(expr.slice(1).replace(/e[+-]/gi, ""))) return; // just a number, nothing to work out
+  if (!hasCalculation(expr)) return;
   try {
     const result = evaluate(expr);
     const raw = toRaw(result);
@@ -302,8 +391,8 @@ function showError(message) {
 function livePreview() {
   if (state.justEvaluated || state.error) return "";
   let expr = state.expr;
-  if (!/[\d.][+\-*/]-?[\d.]/.test(expr)) return ""; // nothing to work out yet
   while (isOp(expr.slice(-1)) || expr.slice(-1) === ".") expr = expr.slice(0, -1);
+  if (!hasCalculation(expr)) return "";
   try {
     return "= " + formatResult(evaluate(expr));
   } catch {
@@ -378,7 +467,7 @@ async function copyResult() {
   let value;
   if (state.justEvaluated || !state.expr) value = state.expr || "0";
   else {
-    try { value = toRaw(evaluate(state.expr.replace(/[+\-*/.]+$/, ""))); } catch { value = state.expr; }
+    try { value = toRaw(evaluate(state.expr.replace(/[+\-*/.^]+$/, ""))); } catch { value = state.expr; }
   }
   try {
     await navigator.clipboard.writeText(value);
@@ -475,7 +564,9 @@ function toggleTheme() {
 function press(key) {
   if (key.dataset.digit !== undefined) return inputDigit(key.dataset.digit);
   if (key.dataset.op) return inputOperator(key.dataset.op);
+  if (key.dataset.scientific) return inputScientific(key.dataset.scientific);
   switch (key.dataset.action) {
+    case "pi": return inputPi();
     case "clear": return clearAll();
     case "backspace": return backspace();
     case "percent": return percent();
@@ -532,7 +623,7 @@ document.addEventListener("keydown", (e) => {
   let selector = null;
   if (/^\d$/.test(e.key)) selector = `[data-digit="${e.key}"]`;
   else if (KEY_MAP[e.key]) selector = KEY_MAP[e.key];
-  if (!selector) return;
+  if (!selector || (e.key === "Enter" && e.target === el.modeToggle)) return;
 
   // Stop Enter from also "clicking" whichever button has focus.
   e.preventDefault();
@@ -544,6 +635,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 el.display.addEventListener("click", copyResult);
+el.modeToggle.addEventListener("click", toggleMode);
 el.historyToggle.addEventListener("click", () => toggleHistory());
 el.historyClear.addEventListener("click", () => {
   state.history = [];
